@@ -1,0 +1,6 @@
+{
+  "name": "AutoPart | متجر قطع غيار السيارات",
+  "description": "متجر إلكتروني لبيع قطع غيار السيارات الأصلية بتصميم فلات ديزاين مع بوابة تحقق GPS ولوحة إدارة متكاملة.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
