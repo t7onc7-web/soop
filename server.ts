@@ -545,15 +545,17 @@ function getBearerToken(req: Request): string {
 }
 
 const IRAQ_BORDER_POLYGON: ReadonlyArray<readonly [number, number]> = [
-  [37.1, 42.35],
-  [37.38, 42.8],
+  [37.1, 42.36],
+  [37.2, 42.58],
+  [37.38, 42.85],
   [37.35, 43.55],
   [37.32, 44.2],
   [37.15, 44.8],
   [36.65, 45.05],
   [35.85, 46.15],
   [35.15, 46.25],
-  [34.35, 45.55],
+  [34.5, 45.5],
+  [34.35, 45.5],
   [33.75, 45.55],
   [33.1, 46.05],
   [32.6, 46.5],
@@ -561,8 +563,10 @@ const IRAQ_BORDER_POLYGON: ReadonlyArray<readonly [number, number]> = [
   [31.0, 47.85],
   [30.4, 48.1],
   [29.85, 48.65],
-  [29.98, 48.0],
-  [30.1, 47.45],
+  [29.99, 48.1],
+  [30.0, 47.92],
+  [30.09, 47.71],
+  [30.06, 47.42],
   [29.1, 46.55],
   [29.05, 45.5],
   [29.3, 44.3],
@@ -570,7 +574,7 @@ const IRAQ_BORDER_POLYGON: ReadonlyArray<readonly [number, number]> = [
   [31.65, 40.4],
   [32.15, 39.2],
   [33.35, 38.79],
-  [34.4, 40.95],
+  [34.42, 41.01],
   [35.7, 41.35],
   [36.5, 41.55],
   [36.85, 42.1],
@@ -611,7 +615,7 @@ function requireIraqGps(req: Request, res: Response, next: NextFunction): void {
     !isLocationInIraq(verified.lat, verified.lng, verified.countryCode)
   ) {
     res.status(403).json({
-      error: 'لا يمكن فتح المتجر أو لوحة الإدارة إلا بعد تفعيل GPS والتحقق من وجودك داخل العراق.',
+      error: 'لا يمكن فتح المتجر إلا بعد تفعيل GPS والتحقق من وجودك داخل العراق.',
       code: 'GPS_REQUIRED',
     });
     return;
@@ -799,6 +803,38 @@ async function startServer(): Promise<void> {
     });
 
     res.status(201).json({ token, visitor });
+  });
+
+  // Lightweight live GPS verification for 5-second active session checks (does not duplicate visitor logs)
+  app.post('/api/visitors/verify', requireIraqGps, async (req, res) => {
+    const { lat, lng } = req.body ?? {};
+    if (
+      typeof lat !== 'number' ||
+      typeof lng !== 'number' ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      res.status(400).json({ valid: false, error: 'إحداثيات غير صالحة.' });
+      return;
+    }
+
+    if (isPointInIraqPolygon(lat, lng)) {
+      res.json({ valid: true, outsideIraq: false });
+      return;
+    }
+
+    const geo = await reverseGeocode(lat, lng);
+    const inIraq = isLocationInIraq(lat, lng, geo.countryCode);
+    if (!inIraq) {
+      res.status(403).json({ valid: false, outsideIraq: true });
+      return;
+    }
+
+    res.json({ valid: true, outsideIraq: false });
   });
 
   // Gated Store Catalog: requires valid Iraq GPS token

@@ -4,6 +4,7 @@ import { GpsGate } from './components/GpsGate';
 import { Header } from './components/Header';
 import { Storefront } from './components/Storefront';
 import type { CartItem, GpsSession, Product, StoreSettings } from './types/store';
+import { isPointInIraqPolygon } from './utils/storeLogic';
 
 const DEFAULT_SETTINGS: StoreSettings = {
   storeName: 'أوتو بارت',
@@ -72,6 +73,127 @@ export default function App() {
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
+  }, [gpsSession]);
+
+  useEffect(() => {
+    if (!gpsSession || typeof navigator === 'undefined') {
+      return;
+    }
+    let active = true;
+    let permStatus: PermissionStatus | null = null;
+
+    const lockOut = () => {
+      if (!active) return;
+      setGpsSession(null);
+      setAdminToken(null);
+      setProducts([]);
+      setView('store');
+    };
+
+    const checkSessionGps = async () => {
+      if (!active) return;
+      if (navigator.permissions?.query) {
+        try {
+          const perm = await navigator.permissions.query({ name: 'geolocation' });
+          if (!active) return;
+          if (perm.state !== 'granted') {
+            lockOut();
+            return;
+          }
+        } catch {
+          // Ignore if Permissions API does not support geolocation
+        }
+      }
+
+      if ('geolocation' in navigator) {
+        navigator.geolocation.getCurrentPosition(
+          async (pos) => {
+            if (!active) return;
+            const lat = pos.coords.latitude;
+            const lng = pos.coords.longitude;
+            if (isPointInIraqPolygon(lat, lng)) {
+              return;
+            }
+            // Confirm with server reverse-geocode before locking out border towns
+            try {
+              const res = await fetch('/api/visitors/verify', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-gps-token': gpsSession.token,
+                },
+                body: JSON.stringify({ lat, lng }),
+              });
+              if (!active) return;
+              if (!res.ok) {
+                lockOut();
+                return;
+              }
+              const data = (await res.json()) as { valid?: boolean };
+              if (!data.valid) {
+                lockOut();
+              }
+            } catch {
+              if (active) lockOut();
+            }
+          },
+          (geoErr) => {
+            if (!active) return;
+            if (geoErr.code === geoErr.PERMISSION_DENIED) {
+              lockOut();
+            }
+          },
+          {
+            enableHighAccuracy: false,
+            timeout: 4500,
+            maximumAge: 4000,
+          }
+        );
+      }
+    };
+
+    const onPermissionChange = () => {
+      if (permStatus && permStatus.state !== 'granted') {
+        lockOut();
+      }
+    };
+
+    if (navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'geolocation' })
+        .then((status) => {
+          if (!active) return;
+          permStatus = status;
+          if (status.state !== 'granted') {
+            lockOut();
+            return;
+          }
+          status.addEventListener('change', onPermissionChange);
+        })
+        .catch(() => {
+          // Ignore
+        });
+    }
+
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void checkSessionGps();
+      }
+    };
+
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    const intervalId = window.setInterval(() => {
+      void checkSessionGps();
+    }, 5000);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      permStatus?.removeEventListener('change', onPermissionChange);
+    };
   }, [gpsSession]);
 
   const handleGpsUnlocked = async (session: GpsSession) => {

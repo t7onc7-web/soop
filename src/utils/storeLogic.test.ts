@@ -192,7 +192,7 @@ test('buildLocationShareLinks generates Waze, WhatsApp, and Google Maps share li
 });
 
 test('isPointInIraqPolygon and isLocationInIraq allow Iraqi cities and block outside Iraq', () => {
-  // Iraqi cities: Baghdad, Basra, Erbil, Mosul, Najaf, Zakho, Rutba, Al-Faw
+  // Iraqi cities & border towns: Baghdad, Basra, Erbil, Mosul, Najaf, Zakho, Rutba, Al-Faw, Umm Qasr, Safwan, Sinjar, Al-Qaim, Halabja, Khanaqin
   assert.equal(isPointInIraqPolygon(33.3152, 44.3661), true);
   assert.equal(isPointInIraqPolygon(30.5085, 47.7804), true);
   assert.equal(isPointInIraqPolygon(36.1911, 44.0092), true);
@@ -201,14 +201,23 @@ test('isPointInIraqPolygon and isLocationInIraq allow Iraqi cities and block out
   assert.equal(isPointInIraqPolygon(37.1487, 42.6859), true);
   assert.equal(isPointInIraqPolygon(33.0381, 40.2847), true);
   assert.equal(isPointInIraqPolygon(29.9742, 48.4728), true);
+  assert.equal(isPointInIraqPolygon(30.034, 47.929), true);
+  assert.equal(isPointInIraqPolygon(30.114, 47.717), true);
+  assert.equal(isPointInIraqPolygon(36.321, 41.876), true);
+  assert.equal(isPointInIraqPolygon(34.391, 41.072), true);
+  assert.equal(isPointInIraqPolygon(35.177, 45.986), true);
+  assert.equal(isPointInIraqPolygon(34.348, 45.39), true);
 
-  // Outside Iraq: Riyadh, Kuwait City, Amman, Damascus, Tehran, Diyarbakir, London
+  // Outside Iraq (including nearby border towns): Riyadh, Kuwait City, Al-Abdali, Arar, Ruwayshid, Abu Kamal, Qasr-e Shirin, Silopi, Tehran, London
   assert.equal(isPointInIraqPolygon(24.7136, 46.6753), false);
   assert.equal(isPointInIraqPolygon(29.3759, 47.9774), false);
-  assert.equal(isPointInIraqPolygon(31.9539, 35.9106), false);
-  assert.equal(isPointInIraqPolygon(33.5138, 36.2765), false);
+  assert.equal(isPointInIraqPolygon(30.03, 47.71), false);
+  assert.equal(isPointInIraqPolygon(30.975, 41.038), false);
+  assert.equal(isPointInIraqPolygon(32.501, 38.204), false);
+  assert.equal(isPointInIraqPolygon(34.451, 40.918), false);
+  assert.equal(isPointInIraqPolygon(34.515, 45.579), false);
+  assert.equal(isPointInIraqPolygon(37.248, 42.47), false);
   assert.equal(isPointInIraqPolygon(35.6892, 51.389), false);
-  assert.equal(isPointInIraqPolygon(37.9144, 40.2306), false);
   assert.equal(isPointInIraqPolygon(51.5074, -0.1278), false);
 
   // Explicit country code verification takes precedence

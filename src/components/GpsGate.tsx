@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Lock, MapPin, Navigation, ShieldAlert } from 'lucide-react';
 import type { GpsSession, StoreSettings } from '../types/store';
 
@@ -7,49 +7,139 @@ interface GpsGateProps {
   onUnlocked: (session: GpsSession) => void;
 }
 
+const PERMISSION_DENIED_MSG =
+  'تم رفض إذن تحديد الموقع (GPS). يُمنع الدخول إلى المتجر منعاً باتاً حتى للمتواجدين داخل العراق في حال عدم قبول تفعيل الموقع. يرجى تفعيل إذن الموقع من إعدادات المتصفح ثم الضغط على الزر أعلاه (يتم الفحص تلقائياً كل 5 ثوانٍ).';
+
+function readBrowserPosition(highAccuracy: boolean): Promise<GeolocationPosition> {
+  return new Promise((resolve, reject) => {
+    navigator.geolocation.getCurrentPosition(resolve, reject, {
+      enableHighAccuracy: highAccuracy,
+      timeout: highAccuracy ? 7000 : 8000,
+      maximumAge: highAccuracy ? 0 : 15000,
+    });
+  });
+}
+
 export const GpsGate: React.FC<GpsGateProps> = ({ settings, onUnlocked }) => {
-  const [status, setStatus] = useState<'idle' | 'requesting' | 'verifying' | 'error'>('idle');
+  const [status, setStatus] = useState<'idle' | 'requesting' | 'verifying' | 'error'>('requesting');
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [outsideIraq, setOutsideIraq] = useState<boolean>(false);
 
-  const handleRequestGps = () => {
-    setErrorMsg('');
-    setOutsideIraq(false);
+  const onUnlockedRef = useRef(onUnlocked);
+  const hasAutoRequestedRef = useRef(false);
+  const isBusyRef = useRef(false);
+  const statusRef = useRef(status);
+  const lastDeniedCoordsRef = useRef<{ lat: number; lng: number } | null>(null);
 
-    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-      setStatus('error');
-      setErrorMsg(
-        'متصفحك لا يدعم خدمة تحديد الموقع الجغرافي (GPS). لا يمكن فتح المتجر أو لوحة الإدارة بدون التحقق من موقعك داخل العراق.'
-      );
-      return;
+  onUnlockedRef.current = onUnlocked;
+  statusRef.current = status;
+
+  const verifyAndUnlockPosition = useCallback(async (position: GeolocationPosition) => {
+    const lat = position.coords.latitude;
+    const lng = position.coords.longitude;
+    setStatus('verifying');
+    const response = await fetch('/api/visitors/checkin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        lat,
+        lng,
+        accuracy: position.coords.accuracy ?? 0,
+      }),
+    });
+
+    const data = await response.json();
+    if (!response.ok || !data.token || !data.visitor) {
+      if (data.outsideIraq) {
+        lastDeniedCoordsRef.current = { lat, lng };
+        setOutsideIraq(true);
+      }
+      throw new Error(data.error || 'تعذر توثيق إحداثيات الموقع على الخادم.');
     }
 
-    setStatus('requesting');
+    lastDeniedCoordsRef.current = null;
+    onUnlockedRef.current({ token: data.token, visitor: data.visitor });
+  }, []);
 
-    navigator.geolocation.getCurrentPosition(
-      async (position) => {
-        setStatus('verifying');
+  const handleRequestGps = useCallback(
+    async (interactive = true) => {
+      if (isBusyRef.current) return;
+
+      if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
+        setStatus('error');
+        setErrorMsg(
+          'متصفحك لا يدعم خدمة تحديد الموقع الجغرافي (GPS). لا يمكن فتح المتجر بدون التحقق من موقعك داخل العراق.'
+        );
+        return;
+      }
+
+      isBusyRef.current = true;
+      const startedAt = Date.now();
+      if (interactive) {
+        setErrorMsg('');
+        setOutsideIraq(false);
+        setStatus('requesting');
+      }
+
+      try {
+        let position: GeolocationPosition;
         try {
-          const response = await fetch('/api/visitors/checkin', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              lat: position.coords.latitude,
-              lng: position.coords.longitude,
-              accuracy: position.coords.accuracy ?? 0,
-            }),
-          });
-
-          const data = await response.json();
-          if (!response.ok || !data.token || !data.visitor) {
-            if (data.outsideIraq) {
-              setOutsideIraq(true);
-            }
-            throw new Error(data.error || 'تعذر توثيق إحداثيات الموقع على الخادم.');
+          position = await readBrowserPosition(true);
+        } catch (firstErr) {
+          const code =
+            firstErr && typeof firstErr === 'object' && 'code' in firstErr
+              ? Number((firstErr as { code: number }).code)
+              : 0;
+          // If user denied permission, do not fall back; block immediately
+          if (code === 1) {
+            throw firstErr;
           }
+          // Fast indoor / Wi-Fi fallback if high-accuracy GPS timed out or was unavailable
+          position = await readBrowserPosition(false);
+        }
 
-          onUnlocked({ token: data.token, visitor: data.visitor });
-        } catch (err) {
+        // Avoid duplicate out-of-Iraq check during silent polling if coordinates have not moved
+        if (!interactive && lastDeniedCoordsRef.current) {
+          const sameCoords =
+            Math.abs(position.coords.latitude - lastDeniedCoordsRef.current.lat) < 0.001 &&
+            Math.abs(position.coords.longitude - lastDeniedCoordsRef.current.lng) < 0.001;
+          if (sameCoords) {
+            return;
+          }
+        }
+
+        setOutsideIraq(false);
+        await verifyAndUnlockPosition(position);
+      } catch (err) {
+        if (interactive) {
+          const elapsed = Date.now() - startedAt;
+          if (elapsed < 220) {
+            await new Promise((r) => window.setTimeout(r, 220 - elapsed));
+          }
+        }
+
+        const code =
+          err && typeof err === 'object' && 'code' in err
+            ? Number((err as { code: number }).code)
+            : 0;
+
+        if (code === 1) {
+          setOutsideIraq(false);
+          setStatus('error');
+          setErrorMsg(PERMISSION_DENIED_MSG);
+        } else if (code === 2) {
+          setOutsideIraq(false);
+          setStatus('error');
+          setErrorMsg(
+            'تعذر التقاط إشارة GPS الحالية. تأكد من تشغيل خدمة الموقع (Location/GPS) على جهازك ثم أعد المحاولة.'
+          );
+        } else if (code === 3) {
+          setOutsideIraq(false);
+          setStatus('error');
+          setErrorMsg(
+            'انتهت مهلة تحديد الموقع. تأكد من تفعيل الـ GPS أو الاتصال بالإنترنت ثم أعد المحاولة.'
+          );
+        } else {
           setStatus('error');
           setErrorMsg(
             err instanceof Error
@@ -57,35 +147,88 @@ export const GpsGate: React.FC<GpsGateProps> = ({ settings, onUnlocked }) => {
               : 'حدث خطأ أثناء التحقق من الموقع الجغرافي. يرجى المحاولة مرة أخرى.'
           );
         }
-      },
-      (geoError) => {
-        setStatus('error');
-        if (geoError.code === geoError.PERMISSION_DENIED) {
-          setErrorMsg(
-            'لم يتم السماح بقراءة الموقع (GPS). نعتذر منك، لا يمكن فتح المتجر أو لوحة الإدارة إلا بعد قبول تحديد الموقع والتأكد من وجودك داخل العراق.'
-          );
-        } else if (geoError.code === geoError.POSITION_UNAVAILABLE) {
-          setErrorMsg(
-            'تعذر التقاط إشارة GPS الحالية. تأكد من تفعيل خدمات الموقع على جهازك ثم أعد المحاولة.'
-          );
-        } else if (geoError.code === geoError.TIMEOUT) {
-          setErrorMsg('انتهت مهلة تحديد الموقع. يرجى المحاولة مجدداً في مكان ذي إشارة واضحة.');
-        } else {
-          setErrorMsg('تعذر الحصول على الموقع الجغرافي. يرجى قبول تفعيل الموقع للدخول.');
-        }
-      },
-      {
-        enableHighAccuracy: true,
-        timeout: 12000,
-        maximumAge: 0,
+      } finally {
+        isBusyRef.current = false;
       }
-    );
-  };
+    },
+    [verifyAndUnlockPosition]
+  );
+
+  // Automatic mandatory request immediately when entering the site
+  useEffect(() => {
+    if (hasAutoRequestedRef.current) return;
+    hasAutoRequestedRef.current = true;
+    void handleRequestGps(true);
+  }, [handleRequestGps]);
+
+  // Accurate 5-second background re-verification + instant check on permission change or tab focus
+  useEffect(() => {
+    if (typeof navigator === 'undefined') return;
+    let active = true;
+    let permStatus: PermissionStatus | null = null;
+    let lastPermState: PermissionState | null = null;
+
+    const runContinuousGpsCheck = async () => {
+      if (!active || isBusyRef.current) return;
+
+      if (navigator.permissions?.query) {
+        try {
+          const perm = await navigator.permissions.query({ name: 'geolocation' });
+          if (!active || isBusyRef.current) return;
+          const prev = lastPermState;
+          lastPermState = perm.state;
+          // Repeat request continuously even if denied/prompt until accepted
+          await handleRequestGps(prev === 'denied' && perm.state === 'prompt');
+          return;
+        } catch {
+          // Permissions API not supported for geolocation (e.g., iOS Safari)
+        }
+      }
+
+      if (statusRef.current !== 'idle') {
+        await handleRequestGps(false);
+      }
+    };
+
+    if (navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: 'geolocation' })
+        .then((perm) => {
+          if (!active) return;
+          permStatus = perm;
+          lastPermState = perm.state;
+          perm.addEventListener('change', runContinuousGpsCheck);
+        })
+        .catch(() => {
+          // Ignore
+        });
+    }
+
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void runContinuousGpsCheck();
+      }
+    };
+
+    window.addEventListener('focus', onVisibilityOrFocus);
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    const intervalId = window.setInterval(() => {
+      void runContinuousGpsCheck();
+    }, 5000);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      permStatus?.removeEventListener('change', runContinuousGpsCheck);
+    };
+  }, [handleRequestGps]);
 
   const isBusy = status === 'requesting' || status === 'verifying';
 
   return (
-    <div className="min-h-screen bg-[#F4F6F8] flex flex-col justify-between p-4 sm:p-6">
+    <div className="min-h-screen bg-[#F4F6F8] flex flex-col p-4 sm:p-6">
       {/* Top minimal bar — no Admin bypass allowed before Iraq GPS check */}
       <div className="max-w-5xl w-full mx-auto flex items-center justify-between py-2">
         <span className="font-display text-xl font-extrabold text-[#0F172A] whitespace-nowrap">
@@ -97,93 +240,25 @@ export const GpsGate: React.FC<GpsGateProps> = ({ settings, onUnlocked }) => {
       </div>
 
       {/* Main Flat GPS Verification Card */}
-      <main className="max-w-2xl w-full mx-auto my-8">
-        <section className="bg-white border border-[#CBD5E1] rounded-lg p-6 sm:p-10">
-          <div className="flex flex-col sm:flex-row sm:items-center gap-6 pb-8 border-b border-[#E2E8F0]">
-            {/* Crisp Flat Vector Radar Emblem */}
-            <div className="w-20 h-20 rounded-lg bg-[#0F172A] flex items-center justify-center shrink-0">
-              <svg viewBox="0 0 64 64" className="w-12 h-12" fill="none" aria-hidden="true">
-                <circle cx="32" cy="32" r="22" stroke="#334155" strokeWidth="2" />
-                <circle cx="32" cy="32" r="13" stroke="#475569" strokeWidth="2" />
-                <path
-                  d="M32 10V18M32 46V54M10 32H18M46 32H54"
-                  stroke="#94A3B8"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                />
-                <path
-                  d="M32 18C26.5 18 22 22.5 22 28C22 35.5 32 46 32 46C32 46 42 35.5 42 28C42 22.5 37.5 18 32 18Z"
-                  fill="#E11D48"
-                />
-                <circle cx="32" cy="28" r="3.5" fill="#FFFFFF" />
-              </svg>
-            </div>
-
-            <div className="space-y-2">
+      <main className="max-w-2xl w-full mx-auto mt-3 sm:mt-8 mb-auto">
+        <section className="bg-white border border-[#CBD5E1] rounded-lg p-5 sm:p-8">
+          <div className="pb-4 sm:pb-5 border-b border-[#E2E8F0]">
+            <div className="space-y-1.5">
               <div className="flex items-center gap-2 text-xs font-semibold text-[#E11D48]">
                 <Lock className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>التحقق الإلزامي من الموقع داخل جمهورية العراق</span>
               </div>
-              <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[#0F172A] leading-tight">
+              <h1 className="font-display text-xl sm:text-3xl font-extrabold text-[#0F172A] leading-tight">
                 قبول تفعيل الموقع (GPS) للدخول إلى المتجر
               </h1>
             </div>
           </div>
 
-          <div className="py-6 space-y-5">
-            <p className="text-base text-[#334155] leading-relaxed">
-              {settings.gpsGateMessage}
-            </p>
-
-            {/* Apology & Iraq-exclusivity hint before acceptance */}
-            <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-md p-4 space-y-1.5 text-sm text-[#92400E]">
-              <p className="font-display font-bold text-[#78350F]">
-                عذراً لعملائنا الكرام خارج العراق
-              </p>
-              <p className="leading-relaxed">
-                بسبب عدم شمول التوصيل لدى شركات الشحن إلى خارج العراق، يقتصر البيع وفتح المتجر
-                ولوحة الإدارة على المتواجدين داخل جمهورية العراق فقط. بقبولك التحقق أدناه نؤكد
-                نطاق التغطية ونفتح لك الكتالوج مباشرة.
-              </p>
-            </div>
-
-            {/* Clear 3-step flat checklist */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-md p-4">
-              <div className="space-y-1">
-                <span className="font-mono text-xs font-semibold text-[#E11D48]">01. القبول</span>
-                <p className="text-sm font-medium text-[#0F172A]">السماح للمتصفح بقراءة إحداثيات GPS</p>
-              </div>
-              <div className="space-y-1">
-                <span className="font-mono text-xs font-semibold text-[#E11D48]">02. النطاق</span>
-                <p className="text-sm font-medium text-[#0F172A]">التحقق من وجود الموقع داخل العراق حصراً</p>
-              </div>
-              <div className="space-y-1">
-                <span className="font-mono text-xs font-semibold text-[#E11D48]">03. الدخول</span>
-                <p className="text-sm font-medium text-[#0F172A]">فتح كتالوج قطع الغيار والأسعار</p>
-              </div>
-            </div>
-
-            {status === 'error' && errorMsg && (
-              <div
-                role="alert"
-                className="flex items-start gap-3 p-4 bg-[#FFF1F2] border border-[#FECDD3] rounded-md text-[#9F1239]"
-              >
-                <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
-                <div className="space-y-1 text-sm">
-                  <p className="font-semibold">
-                    {outsideIraq
-                      ? 'نعتذر، المتجر غير متاح خارج جمهورية العراق'
-                      : 'تعذر الدخول بدون التحقق من الموقع الجغرافي'}
-                  </p>
-                  <p>{errorMsg}</p>
-                </div>
-              </div>
-            )}
-
-            {/* Single accept-only button (intentionally NO reject/decline button) */}
+          <div className="pt-4 sm:pt-5 space-y-4">
+            {/* Primary accept-only button placed at the top so it is visible without scrolling on all screens */}
             <button
               type="button"
-              onClick={handleRequestGps}
+              onClick={() => void handleRequestGps(true)}
               disabled={isBusy}
               className="w-full py-3.5 px-6 bg-[#E11D48] hover:bg-[#BE123C] disabled:bg-[#94A3B8] text-white font-display font-bold text-base rounded-md transition-colors inline-flex items-center justify-center gap-3 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F172A]"
             >
@@ -209,8 +284,29 @@ export const GpsGate: React.FC<GpsGateProps> = ({ settings, onUnlocked }) => {
               )}
             </button>
 
+            {status === 'error' && errorMsg && (
+              <div
+                role="alert"
+                className="flex items-start gap-3 p-4 bg-[#FFF1F2] border border-[#FECDD3] rounded-md text-[#9F1239]"
+              >
+                <ShieldAlert className="w-5 h-5 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="space-y-1 text-sm">
+                  <p className="font-semibold">
+                    {outsideIraq
+                      ? 'نعتذر، المتجر غير متاح خارج جمهورية العراق'
+                      : 'ممنوع الدخول بدون قبول تحديد الموقع (GPS)'}
+                  </p>
+                  <p>{errorMsg}</p>
+                </div>
+              </div>
+            )}
+
+            <p className="text-sm sm:text-base text-[#334155] leading-relaxed">
+              {settings.gpsGateMessage}
+            </p>
+
             <p className="text-xs text-[#64748B] text-center">
-              لا يمكن فتح أي جزء من الموقع أو لوحة الإدارة إلا بعد قبول الموقع والتحقق من وجودك داخل العراق.
+              يُمنع دخول المتجر منعاً باتاً عند رفض تحديد الموقع حتى من داخل العراق؛ يجب قبول الـ GPS والتحقق من وجودك داخل العراق.
             </p>
           </div>
         </section>
