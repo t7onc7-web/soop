@@ -173,8 +173,15 @@ export function isLocationInIraq(lat: number, lng: number, countryCode?: string)
 export function isSafeImageUrl(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed) return true;
-  if (trimmed.startsWith('/src/assets/') || trimmed.startsWith('/uploads/')) {
+  if (
+    trimmed.startsWith('/src/assets/') ||
+    trimmed.startsWith('./src/assets/') ||
+    trimmed.startsWith('/uploads/')
+  ) {
     return !trimmed.includes('..');
+  }
+  if (/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
+    return true;
   }
   try {
     const parsed = new URL(trimmed);
@@ -182,6 +189,15 @@ export function isSafeImageUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function resolveAssetUrl(url: string): string {
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/src/assets/')) {
+    return `.${trimmed}`;
+  }
+  return trimmed;
 }
 
 export interface ProductValidationResult {

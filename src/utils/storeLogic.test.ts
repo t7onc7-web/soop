@@ -10,6 +10,7 @@ import {
   isPointInIraqPolygon,
   isSafeImageUrl,
   isValidCoordinates,
+  resolveAssetUrl,
   validateProductInput,
 } from './storeLogic';
 import type { Product, VisitorLog } from '../types/store';
@@ -128,10 +129,18 @@ test('isValidCoordinates and formatCoords validate latitude and longitude ranges
 test('isSafeImageUrl allows safe paths/URLs and blocks javascript/data XSS payloads', () => {
   assert.equal(isSafeImageUrl('/uploads/part-123.jpg'), true);
   assert.equal(isSafeImageUrl('/src/assets/images/hero.jpg'), true);
+  assert.equal(isSafeImageUrl('./src/assets/images/hero.jpg'), true);
   assert.equal(isSafeImageUrl('https://cdn.example.com/part.png'), true);
+  assert.equal(isSafeImageUrl('data:image/jpeg;base64,/9j/4AAQSkZJRg=='), true);
   assert.equal(isSafeImageUrl('javascript:alert(1)'), false);
   assert.equal(isSafeImageUrl('data:text/html,<script>alert(1)</script>'), false);
   assert.equal(isSafeImageUrl('/uploads/../../etc/passwd'), false);
+});
+
+test('resolveAssetUrl converts root-relative /src/assets paths to ./src/assets for subpath hosting', () => {
+  assert.equal(resolveAssetUrl('/src/assets/images/hero.jpg'), './src/assets/images/hero.jpg');
+  assert.equal(resolveAssetUrl('https://cdn.example.com/a.jpg'), 'https://cdn.example.com/a.jpg');
+  assert.equal(resolveAssetUrl(''), '');
 });
 
 test('validateProductInput enforces required fields and positive price', () => {

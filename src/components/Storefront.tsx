@@ -12,12 +12,14 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
+import { submitOrder } from '../services/storeApi';
 import type { CartItem, GpsSession, Order, Product, StoreSettings } from '../types/store';
 import {
   calculateCartTotals,
   filterProducts,
   formatCoords,
   formatPrice,
+  resolveAssetUrl,
 } from '../utils/storeLogic';
 import { PartFallbackVisual } from './PartFallbackVisual';
 
@@ -122,29 +124,18 @@ export const Storefront: React.FC<StorefrontProps> = ({
 
     setSubmittingOrder(true);
     try {
-      const response = await fetch('/api/orders', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-gps-token': gpsSession.token,
-        },
-        body: JSON.stringify({
-          customerName: customerName.trim(),
-          customerPhone: customerPhone.trim(),
-          deliveryAddress: deliveryAddress.trim(),
-          notes: orderNotes.trim(),
-          items: cart.map((item) => ({
-            productId: item.product.id,
-            quantity: item.quantity,
-          })),
-        }),
+      const order = await submitOrder(gpsSession, {
+        customerName: customerName.trim(),
+        customerPhone: customerPhone.trim(),
+        deliveryAddress: deliveryAddress.trim(),
+        notes: orderNotes.trim(),
+        items: cart.map((item) => ({
+          productId: item.product.id,
+          quantity: item.quantity,
+        })),
       });
-      const data = await response.json();
-      if (!response.ok || !data.order) {
-        throw new Error(data.error || 'تعذر إرسال الطلب.');
-      }
 
-      setConfirmedOrder(data.order);
+      setConfirmedOrder(order);
       onClearCart();
       setCustomerName('');
       setCustomerPhone('');
@@ -231,7 +222,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
               <div className="w-full aspect-16/9 lg:aspect-auto lg:h-full min-h-[260px] bg-[#E2E8F0] border border-[#E2E8F0] rounded-lg overflow-hidden">
                 {settings.heroImageUrl && !brokenImages['hero'] ? (
                   <img
-                    src={settings.heroImageUrl}
+                    src={resolveAssetUrl(settings.heroImageUrl)}
                     alt={settings.storeName}
                     referrerPolicy="no-referrer"
                     onError={() => setBrokenImages((prev) => ({ ...prev, hero: true }))}
@@ -395,7 +386,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
                   >
                     {!showFallback ? (
                       <img
-                        src={product.imageUrl}
+                        src={resolveAssetUrl(product.imageUrl)}
                         alt={product.name}
                         referrerPolicy="no-referrer"
                         onError={() =>
@@ -531,7 +522,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
               <div className="aspect-4/3 bg-[#EEF2F6] border border-[#E2E8F0] rounded-md overflow-hidden">
                 {selectedProduct.imageUrl && !brokenImages[selectedProduct.id] ? (
                   <img
-                    src={selectedProduct.imageUrl}
+                    src={resolveAssetUrl(selectedProduct.imageUrl)}
                     alt={selectedProduct.name}
                     referrerPolicy="no-referrer"
                     className="w-full h-full object-cover"

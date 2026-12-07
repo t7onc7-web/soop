@@ -3,25 +3,12 @@ import { AdminDashboard } from './components/AdminDashboard';
 import { GpsGate } from './components/GpsGate';
 import { Header } from './components/Header';
 import { Storefront } from './components/Storefront';
+import { DEFAULT_STORE_SETTINGS } from './data/seedCatalog';
+import { fetchBootstrap, fetchCatalog, verifyLiveLocation } from './services/storeApi';
 import type { CartItem, GpsSession, Product, StoreSettings } from './types/store';
-import { isPointInIraqPolygon } from './utils/storeLogic';
-
-const DEFAULT_SETTINGS: StoreSettings = {
-  storeName: 'أوتو بارت',
-  heroTitle: 'قطع غيار أصلية بدقة المصنع وتوصيل مباشر لموقعك',
-  heroSubtitle:
-    'تصفح تشكيلة قطع غيار معتمدة لأنظمة المكابح، المحرك، التعليق والإضاءة مع ضمان الوكيل ومطابقة رقم الهيكل.',
-  heroImageUrl: '/src/assets/images/hero_auto_parts_1796569538506.jpg',
-  currency: 'د.ع',
-  topBannerText: 'شحن مجاني للطلبات فوق 150,000 د.ع · توصيل سريع لجميع المحافظات حسب موقعك الجغرافي',
-  freeShippingThreshold: 150000,
-  shippingFee: 10000,
-  gpsGateMessage:
-    'نعتذر مسبقاً من عملائنا خارج العراق؛ البيع والتوصيل في هذا المتجر متاحان حصراً داخل جمهورية العراق لعدم شمول التوصيل لدى شركات النقل إلى خارج العراق. للمتابعة والدخول يرجى تفعيل الموقع (GPS).',
-};
 
 export default function App() {
-  const [settings, setSettings] = useState<StoreSettings>(DEFAULT_SETTINGS);
+  const [settings, setSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
   const [products, setProducts] = useState<Product[]>([]);
   const [gpsSession, setGpsSession] = useState<GpsSession | null>(null);
   const [view, setView] = useState<'store' | 'admin'>('store');
@@ -32,11 +19,8 @@ export default function App() {
 
   const loadBootstrap = useCallback(async () => {
     try {
-      const res = await fetch('/api/public/bootstrap');
-      if (res.ok) {
-        const data = await res.json();
-        if (data.settings) setSettings(data.settings);
-      }
+      const data = await fetchBootstrap();
+      if (data.settings) setSettings(data.settings);
     } catch {
       // Keep default branding if transient error
     } finally {
@@ -45,11 +29,8 @@ export default function App() {
   }, []);
 
   const loadCatalog = useCallback(async (token: string) => {
-    const res = await fetch('/api/public/catalog', {
-      headers: { 'x-gps-token': token },
-    });
-    if (res.ok) {
-      const data = await res.json();
+    const data = await fetchCatalog(token);
+    if (data) {
       if (data.settings) setSettings(data.settings);
       if (Array.isArray(data.products)) setProducts(data.products);
     }
@@ -111,26 +92,10 @@ export default function App() {
             if (!active) return;
             const lat = pos.coords.latitude;
             const lng = pos.coords.longitude;
-            if (isPointInIraqPolygon(lat, lng)) {
-              return;
-            }
-            // Confirm with server reverse-geocode before locking out border towns
             try {
-              const res = await fetch('/api/visitors/verify', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'x-gps-token': gpsSession.token,
-                },
-                body: JSON.stringify({ lat, lng }),
-              });
+              const valid = await verifyLiveLocation(gpsSession.token, lat, lng);
               if (!active) return;
-              if (!res.ok) {
-                lockOut();
-                return;
-              }
-              const data = (await res.json()) as { valid?: boolean };
-              if (!data.valid) {
+              if (!valid) {
                 lockOut();
               }
             } catch {

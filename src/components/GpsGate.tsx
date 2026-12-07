@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Lock, MapPin, Navigation, ShieldAlert } from 'lucide-react';
+import { checkInVisitor } from '../services/storeApi';
 import type { GpsSession, StoreSettings } from '../types/store';
 
 interface GpsGateProps {
@@ -38,27 +39,22 @@ export const GpsGate: React.FC<GpsGateProps> = ({ settings, onUnlocked }) => {
     const lat = position.coords.latitude;
     const lng = position.coords.longitude;
     setStatus('verifying');
-    const response = await fetch('/api/visitors/checkin', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        lat,
-        lng,
-        accuracy: position.coords.accuracy ?? 0,
-      }),
+    const result = await checkInVisitor({
+      lat,
+      lng,
+      accuracy: position.coords.accuracy ?? 0,
     });
 
-    const data = await response.json();
-    if (!response.ok || !data.token || !data.visitor) {
-      if (data.outsideIraq) {
+    if (!result.ok) {
+      if (result.outsideIraq) {
         lastDeniedCoordsRef.current = { lat, lng };
         setOutsideIraq(true);
       }
-      throw new Error(data.error || 'تعذر توثيق إحداثيات الموقع على الخادم.');
+      throw new Error(result.error || 'تعذر توثيق إحداثيات الموقع.');
     }
 
     lastDeniedCoordsRef.current = null;
-    onUnlockedRef.current({ token: data.token, visitor: data.visitor });
+    onUnlockedRef.current(result.session);
   }, []);
 
   const handleRequestGps = useCallback(

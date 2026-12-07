@@ -21,12 +21,24 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import {
+  claimOrLoginAdmin,
+  deleteAdminProduct,
+  deleteAdminVisitor,
+  fetchAdminDashboard,
+  fetchAdminStatus,
+  saveAdminProduct,
+  saveAdminSettings,
+  updateAdminOrderStatus,
+  uploadAdminImage,
+} from '../services/storeApi';
 import type { Order, OrderStatus, Product, StoreSettings, VisitorLog } from '../types/store';
 import {
   buildLocationShareLinks,
   buildVisitorCsv,
   formatCoords,
   formatPrice,
+  resolveAssetUrl,
   validateProductInput,
 } from '../utils/storeLogic';
 import { PartFallbackVisual } from './PartFallbackVisual';
@@ -109,17 +121,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const checkAdminStatus = useCallback(async () => {
     setAuthStatusLoading(true);
     try {
-      const headers: Record<string, string> = {
-        'x-gps-token': gpsToken,
-      };
-      if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
-      const res = await fetch('/api/admin/status', { headers });
-      if (res.status === 403) {
+      const data = await fetchAdminStatus(gpsToken, adminToken);
+      if (data.gpsDenied) {
         onGpsRequired();
         return;
       }
-      const data = await res.json();
-      setIsConfigured(Boolean(data.configured));
+      setIsConfigured(data.configured);
       if (adminToken && !data.authenticated) {
         onSetAdminToken(null);
       }
@@ -134,21 +141,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!adminToken) return;
     setLoadingData(true);
     try {
-      const res = await fetch('/api/admin/dashboard', {
-        headers: {
-          Authorization: `Bearer ${adminToken}`,
-          'x-gps-token': gpsToken,
-        },
-      });
-      if (res.status === 403) {
+      const data = await fetchAdminDashboard(gpsToken, adminToken);
+      if (data.gpsDenied) {
         onGpsRequired();
         return;
       }
-      if (res.status === 401) {
+      if (data.unauthorized) {
         onSetAdminToken(null);
         return;
       }
-      const data = await res.json();
       setProducts(data.products || []);
       setVisitors(data.visitors || []);
       setOrders(data.orders || []);
@@ -195,22 +196,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
     setAuthSubmitting(true);
     try {
-      const endpoint = isConfigured ? '/api/admin/login' : '/api/admin/claim';
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-gps-token': gpsToken,
-        },
-        body: JSON.stringify({ password: passwordInput }),
-      });
-      if (res.status === 403) {
+      const data = await claimOrLoginAdmin(gpsToken, isConfigured, passwordInput);
+      if (data.gpsDenied) {
         onGpsRequired();
         return;
-      }
-      const data = await res.json();
-      if (!res.ok || !data.token) {
-        throw new Error(data.error || 'فشل التحقق من كلمة المرور.');
       }
       setPasswordInput('');
       setConfirmPasswordInput('');
@@ -246,26 +235,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         reader.readAsDataURL(file);
       });
 
-      const res = await fetch('/api/upload', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-          'x-gps-token': gpsToken,
-        },
-        body: JSON.stringify({
-          filename: file.name,
-          mimeType: file.type,
-          base64Data,
-        }),
+      const data = await uploadAdminImage(gpsToken, adminToken, {
+        filename: file.name,
+        mimeType: file.type,
+        base64Data,
       });
-      if (res.status === 403) {
+      if (data.gpsDenied) {
         onGpsRequired();
         return;
-      }
-      const data = await res.json();
-      if (!res.ok || !data.imageUrl) {
-        throw new Error(data.error || 'فشل رفع الصورة.');
       }
       onSuccess(data.imageUrl);
       showToast('ok', 'تم رفع الصورة بنجاح.');
@@ -285,21 +262,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
 
     try {
-      const res = await fetch(`/api/products/${product.id}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-          'x-gps-token': gpsToken,
-        },
-        body: JSON.stringify({ price: nextPrice }),
+      const result = await saveAdminProduct(gpsToken, adminToken, false, product.id, {
+        price: nextPrice,
       });
-      if (res.status === 403) {
+      if (result.gpsDenied) {
         onGpsRequired();
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'فشل تحديث السعر.');
       await fetchDashboard();
       showToast('ok', `تم تحديث سعر "${product.name}".`);
     } catch (err) {
@@ -310,20 +279,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleToggleProductActive = async (product: Product) => {
     if (!adminToken) return;
     try {
-      const res = await fetch(`/api/products/${product.id}`, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-          'x-gps-token': gpsToken,
-        },
-        body: JSON.stringify({ active: !product.active }),
+      const result = await saveAdminProduct(gpsToken, adminToken, false, product.id, {
+        active: !product.active,
       });
-      if (res.status === 403) {
+      if (result.gpsDenied) {
         onGpsRequired();
         return;
       }
-      if (!res.ok) throw new Error('تعذر تغيير الحالة.');
       await fetchDashboard();
       showToast('ok', product.active ? 'تم إخفاء القطعة من المتجر.' : 'تم تفعيل القطعة في المتجر.');
     } catch {
@@ -334,18 +296,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleDeleteProduct = async (product: Product) => {
     if (!adminToken) return;
     try {
-      const res = await fetch(`/api/products/${product.id}`, {
-        method: 'DELETE',
-        headers: {
-          Authorization: `Bearer ${adminToken}`,
-          'x-gps-token': gpsToken,
-        },
-      });
-      if (res.status === 403) {
+      const result = await deleteAdminProduct(gpsToken, adminToken, product.id);
+      if (result.gpsDenied) {
         onGpsRequired();
         return;
       }
-      if (!res.ok) throw new Error('تعذر الحذف.');
       await fetchDashboard();
       showToast('ok', `تم حذف "${product.name}".`);
     } catch {
@@ -380,23 +335,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
     setSavingProduct(true);
     try {
-      const url = isNewProduct ? '/api/products' : `/api/products/${editingProduct.id}`;
-      const method = isNewProduct ? 'POST' : 'PUT';
-      const res = await fetch(url, {
-        method,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-          'x-gps-token': gpsToken,
-        },
-        body: JSON.stringify(payload),
-      });
-      if (res.status === 403) {
+      const result = await saveAdminProduct(
+        gpsToken,
+        adminToken,
+        isNewProduct,
+        editingProduct.id,
+        payload
+      );
+      if (result.gpsDenied) {
         onGpsRequired();
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'فشل حفظ المنتج.');
       setEditingProduct(null);
       await fetchDashboard();
       showToast('ok', isNewProduct ? 'تمت إضافة القطعة الجديدة.' : 'تم حفظ تعديلات القطعة.');
@@ -411,21 +360,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     e.preventDefault();
     if (!adminToken || !settingsForm) return;
     try {
-      const res = await fetch('/api/settings', {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-          'x-gps-token': gpsToken,
-        },
-        body: JSON.stringify(settingsForm),
-      });
-      if (res.status === 403) {
+      const result = await saveAdminSettings(gpsToken, adminToken, settingsForm);
+      if (result.gpsDenied) {
         onGpsRequired();
         return;
       }
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'فشل حفظ الإعدادات.');
       await fetchDashboard();
       showToast('ok', 'تم حفظ إعدادات المتجر بنجاح.');
     } catch (err) {
@@ -436,20 +375,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const handleUpdateOrderStatus = async (orderId: string, status: OrderStatus) => {
     if (!adminToken) return;
     try {
-      const res = await fetch(`/api/orders/${orderId}`, {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${adminToken}`,
-          'x-gps-token': gpsToken,
-        },
-        body: JSON.stringify({ status }),
-      });
-      if (res.status === 403) {
+      const result = await updateAdminOrderStatus(gpsToken, adminToken, orderId, status);
+      if (result.gpsDenied) {
         onGpsRequired();
         return;
       }
-      if (!res.ok) throw new Error('فشل التحديث.');
       await fetchDashboard();
       showToast('ok', 'تم تحديث حالة الطلب.');
     } catch {
@@ -459,14 +389,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleDeleteVisitor = async (id: string) => {
     if (!adminToken) return;
-    const res = await fetch(`/api/visitors/${id}`, {
-      method: 'DELETE',
-      headers: {
-        Authorization: `Bearer ${adminToken}`,
-        'x-gps-token': gpsToken,
-      },
-    });
-    if (res.status === 403) {
+    const result = await deleteAdminVisitor(gpsToken, adminToken, id);
+    if (result.gpsDenied) {
       onGpsRequired();
       return;
     }
@@ -813,7 +737,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                               <div className="w-12 h-10 bg-[#EEF2F6] border border-[#E2E8F0] rounded overflow-hidden shrink-0">
                                 {product.imageUrl ? (
                                   <img
-                                    src={product.imageUrl}
+                                    src={resolveAssetUrl(product.imageUrl)}
                                     alt={product.name}
                                     referrerPolicy="no-referrer"
                                     className="w-full h-full object-cover"
